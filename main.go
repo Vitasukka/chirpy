@@ -1,15 +1,24 @@
 package main
 
 import (
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/joho/godotenv"
+	_ "github.com/lib/pq"
+	"github.com/vitasukka/chirpy/internal/database"
 )
 
 type apiConfig struct {
 	fileserverHits atomic.Int32
+	queries *database.Queries
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -46,8 +55,64 @@ func (cfg *apiConfig) handlerMetricsReset(w http.ResponseWriter, r *http.Request
 	}
 }
 
+func handlerValidateChirp(w http.ResponseWriter, r *http.Request) {
+	type params struct {
+		Body string `json:"body"`
+	}
+	type respParams struct {
+		CleanedBody string `json:"cleaned_body"`
+	}
+
+	decoder := json.NewDecoder(r.Body)
+	data := &params{}
+	err := decoder.Decode(data)
+	if err != nil {
+		log.Println(err)
+		return
+	}
+
+	var statusCode int
+	var respBody []byte
+	if data.Body == "" || len(data.Body) > 140 {
+
+		statusCode = 400
+		respBody, err = json.Marshal(struct {
+			Error string `json:"error"`
+		}{Error: "Chirp is too long"})
+		if err != nil {
+			log.Println(err)
+		}
+
+	} else {
+		statusCode = 200
+		respBody, err = json.Marshal(respParams{CleanedBody: removeProfane(data.Body)})
+		if err != nil {
+			log.Println(err)
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(statusCode)
+	_, err = w.Write(respBody)
+	if err != nil {
+		log.Println(err)
+	}
+}
+
 func main() {
-	cfg := &apiConfig{fileserverHits: atomic.Int32{}}
+	err := godotenv.Load()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	dbURL := os.Getenv("DB_URL")
+	db, err := sql.Open("postgres", dbURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	dbQueries := database.New(db)
+	cfg := &apiConfig{fileserverHits: atomic.Int32{}, queries: dbQueries}
 	cfg.fileserverHits.Store(0)
 	mux := http.NewServeMux()
 
@@ -72,6 +137,9 @@ func main() {
 			}
 		})),
 	)
+
+	mux.Handle("POST /api/validate_chirp", middleWareLog(http.HandlerFunc(handlerValidateChirp)))
+
 	server := &http.Server{
 		Addr:           "localhost:8080",
 		Handler:        mux,
@@ -79,7 +147,7 @@ func main() {
 		WriteTimeout:   10 * time.Second,
 		MaxHeaderBytes: 1 << 20,
 	}
-	err := server.ListenAndServe()
+	err = server.ListenAndServe()
 	if err != nil {
 		fmt.Println(err)
 	}
@@ -90,4 +158,22 @@ func middleWareLog(next http.Handler) http.Handler {
 		log.Printf("%s %s", r.Method, r.URL.Path)
 		next.ServeHTTP(w, r)
 	})
+}
+
+func removeProfane(text string) string {
+	lower := strings.ToLower(text)
+	badWords := []string{"kerfuffle", "sharbert", "fornax"}
+
+	for _, badWord := range badWords {
+		for strings.Contains(lower, badWord) {
+			i := strings.Index(lower, badWord)
+			lhs := text[:i]
+			rhs := text[i+len(badWord):]
+			text = lhs + "****" + rhs
+			lhsLower := lower[:i]
+			rhsLower := lower[i+len(badWord):]
+			lower = lhsLower + "****" + rhsLower
+		}
+	}
+	return text
 }
