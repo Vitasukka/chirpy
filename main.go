@@ -22,9 +22,15 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 
 func (cfg *apiConfig) handlerMetrics(w http.ResponseWriter, r *http.Request) {
 	n := cfg.fileserverHits.Load()
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(200)
-	_, err := w.Write([]byte(fmt.Sprintf("Hits: %d", n)))
+	_, err := w.Write([]byte(fmt.Sprintf(
+		`<html>  
+					<body>    
+						<h1>Welcome, Chirpy Admin</h1>
+						<p>Chirpy has been visited %d times!</p>
+					</body>
+				</html>`, n)))
 	if err != nil {
 		log.Println(err)
 	}
@@ -53,10 +59,10 @@ func main() {
 		),
 	)
 
-	mux.Handle("GET /metrics", middleWareLog(http.HandlerFunc(cfg.handlerMetrics)))
-	mux.Handle("POST /reset", middleWareLog(http.HandlerFunc(cfg.handlerMetricsReset)))
+	mux.Handle("GET /admin/metrics", middleWareLog(http.HandlerFunc(cfg.handlerMetrics)))
+	mux.Handle("POST /admin/reset", middleWareLog(http.HandlerFunc(cfg.handlerMetricsReset)))
 
-	mux.Handle("GET /healthz", middleWareLog(
+	mux.Handle("GET /api/healthz", middleWareLog(
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.WriteHeader(200)
