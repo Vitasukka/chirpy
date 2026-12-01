@@ -39,18 +39,9 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 }
 
 func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, r *http.Request) {
-	type paramsReq struct {
-		Email string `json:"email"`
-	}
-	type paramsResp struct {
-		Id        uuid.UUID `json:"id"`
-		CreatedAt time.Time `json:"created_at"`
-		UpdatedAt time.Time `json:"updated_at"`
-		Email     string    `json:"email"`
-	}
 
 	decoder := json.NewDecoder(r.Body)
-	reqBody := &paramsReq{}
+	reqBody := &userRequest{}
 	var statusCode int
 	var respBody []byte
 
@@ -103,7 +94,7 @@ func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, r *http.Request) 
 		}
 	} else {
 		statusCode = 201
-		respBody, err = json.Marshal(paramsResp{
+		respBody, err = json.Marshal(userResponse{
 			Id:        user.ID,
 			CreatedAt: user.CreatedAt,
 			UpdatedAt: user.UpdatedAt,
@@ -124,8 +115,8 @@ func (cfg *apiConfig) handlerMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(200)
 	_, err := w.Write([]byte(fmt.Sprintf(
-		`<html>  
-					<body>    
+		`<html>
+					<body>
 						<h1>Welcome, Chirpy Admin</h1>
 						<p>Chirpy has been visited %d times!</p>
 					</body>
@@ -156,20 +147,9 @@ func (cfg *apiConfig) handlerMetricsReset(w http.ResponseWriter, r *http.Request
 }
 
 func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, r *http.Request) {
-	type params struct {
-		Body   string    `json:"body"`
-		UserId uuid.UUID `json:"user_id"`
-	}
-	type respParams struct {
-		Id        uuid.UUID `json:"id"`
-		CreatedAt time.Time `json:"created_at"`
-		UpdatedAt time.Time `json:"updated_at"`
-		Body      string    `json:"body"`
-		UserId    uuid.UUID `json:"user_id"`
-	}
 
 	decoder := json.NewDecoder(r.Body)
-	data := &params{}
+	data := &chirpRequest{}
 	err := decoder.Decode(data)
 	if err != nil {
 		log.Println(err)
@@ -212,7 +192,7 @@ func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, r *http.Request)
 		}
 	} else {
 		statusCode = 201
-		respBody, err = json.Marshal(respParams{
+		respBody, err = json.Marshal(chirpResponse{
 			Id:        chirp.ID,
 			CreatedAt: chirp.CreatedAt,
 			UpdatedAt: chirp.UpdatedAt,
@@ -230,6 +210,35 @@ func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		log.Println(err)
 	}
+}
+
+func (cfg *apiConfig) handlerGetChirps(w http.ResponseWriter, r *http.Request) {
+
+	chirps, err := cfg.queries.GetChirps(r.Context())
+	if err != nil {
+		log.Println(err)
+	}
+
+	resp := make([]chirpResponse, 0)
+	for _, chirp := range chirps {
+		resp = append(resp, chirpResponse{
+			Id:        chirp.UserID,
+			CreatedAt: chirp.CreatedAt,
+			UpdatedAt: chirp.UpdatedAt,
+			Body:      chirp.Body,
+			UserId:    chirp.UserID,
+		})
+	}
+
+	respBody, err := json.Marshal(resp)
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	w.Write(respBody)
+}
+
+func (cfg *apiConfig) handlerGetChirp(w http.ResponseWriter, r *http.Request) {
+
 }
 
 func main() {
@@ -275,6 +284,8 @@ func main() {
 		})),
 	)
 
+	mux.Handle("GET /api/chirps", middleWareLog(http.HandlerFunc(cfg.handlerGetChirps)))
+	mux.Handle("GET /api/chirps/{chirpID}", middleWareLog(http.HandlerFunc(cfg.handlerGetChirp)))
 	mux.Handle("POST /api/chirps", middleWareLog(http.HandlerFunc(cfg.handlerCreateChirp)))
 	mux.Handle("POST /api/users", middleWareLog(http.HandlerFunc(cfg.handlerCreateUser)))
 
