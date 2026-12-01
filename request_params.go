@@ -5,7 +5,9 @@ import (
 )
 
 type userRequest struct {
-	Email string `json:"email"`
+	Password         string `json:"password"`
+	Email            string `json:"email"`
+	ExpiresInSeconds int    `json:"expires_in_seconds"`
 }
 
 type chirpRequest struct {

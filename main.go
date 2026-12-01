@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	_ "github.com/lib/pq"
+	"github.com/vitasukka/chirpy/internal/auth"
 	"github.com/vitasukka/chirpy/internal/database"
 )
 
@@ -21,6 +23,7 @@ type apiConfig struct {
 	fileserverHits atomic.Int32
 	queries        *database.Queries
 	platform       string
+	jwtSecret      string
 }
 
 func middleWareLog(next http.Handler) http.Handler {
@@ -37,6 +40,16 @@ func writeErrorResponse(w http.ResponseWriter, r *http.Request, errorMsg string,
 	}
 	w.WriteHeader(statusCode)
 	w.Write(respBody)
+}
+
+func getBearerToken(headers http.Header) (string, error) {
+	authHeader := headers.Get("Authorization")
+	if authHeader == "" || !strings.Contains(authHeader, "Bearer") {
+		return "", fmt.Errorf("no bearer provided")
+	}
+
+	token := strings.ReplaceAll(authHeader, "Bearer ", "")
+	return token, nil
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -69,11 +82,25 @@ func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if reqBody.Password == "" {
+		writeErrorResponse(w, r, "no password provided", 400)
+		return
+	}
+
+	hashed_passwd, err := auth.HashPassword(reqBody.Password)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "couldnt hash passwd", 500)
+		return
+	}
+
 	createUserParams := database.CreateUserParams{
-		ID:        uuid.New(),
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
-		Email:     reqBody.Email,
+		ID:             uuid.New(),
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
+		Email:          reqBody.Email,
+		HashedPassword: sql.NullString{String: hashed_passwd, Valid: true},
 	}
 
 	user, err := cfg.queries.CreateUser(r.Context(), createUserParams)
@@ -146,9 +173,25 @@ func (cfg *apiConfig) handlerMetricsReset(w http.ResponseWriter, r *http.Request
 func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
+	token, err := getBearerToken(r.Header)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "no bearer token provieded", 401)
+		return
+	}
+
+	userId, err := auth.ValidateJWT(token, cfg.jwtSecret)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "invalid token", 401)
+		return
+	}
+
 	decoder := json.NewDecoder(r.Body)
 	data := &chirpRequest{}
-	err := decoder.Decode(data)
+	err = decoder.Decode(data)
 	if err != nil {
 		log.Println(err)
 		writeErrorResponse(w, r, "invalid input", 400)
@@ -165,7 +208,7 @@ func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, r *http.Request)
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
 		Body:      removeProfane(data.Body),
-		UserID:    data.UserId,
+		UserID:    userId,
 	}
 
 	chirp, err := cfg.queries.CreateChirp(r.Context(), createChirpParams)
@@ -272,6 +315,70 @@ func (cfg *apiConfig) handlerGetChirp(w http.ResponseWriter, r *http.Request) {
 	w.Write(respBody)
 }
 
+func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	decoder := json.NewDecoder(r.Body)
+	reqBody := &userRequest{}
+
+	err := decoder.Decode(reqBody)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "invalid input", 400)
+		return
+	}
+
+	user, err := cfg.queries.GetUser(r.Context(), reqBody.Email)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "user doesnt exists", 404)
+		return
+	}
+
+	valid, err := auth.CheckPassword(reqBody.Password, user.HashedPassword.String)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "error checking password", 500)
+		return
+	}
+	if !valid {
+		writeErrorResponse(w, r, "invalid password", 401)
+		return
+	}
+
+	var dur time.Duration
+	if reqBody.ExpiresInSeconds <= 0 || reqBody.ExpiresInSeconds > 3600 {
+		dur, _ = time.ParseDuration("1h")
+	} else {
+		dur, _ = time.ParseDuration(strconv.Itoa(reqBody.ExpiresInSeconds) + "s")
+	}
+	token, err := auth.MakeJWT(user.ID, cfg.jwtSecret, dur)
+	if err != nil {
+		writeErrorResponse(w, r, "error creating jwt", 500)
+		return
+	}
+
+	respBody, err := json.Marshal(userResponse{
+		Id:        user.ID,
+		CreatedAt: user.CreatedAt,
+		UpdatedAt: user.UpdatedAt,
+		Email:     user.Email,
+		Token:     token,
+	})
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "error creating response", 500)
+		return
+	}
+
+	w.WriteHeader(200)
+	w.Write(respBody)
+}
+
 func main() {
 	err := godotenv.Load()
 	if err != nil {
@@ -289,6 +396,7 @@ func main() {
 		fileserverHits: atomic.Int32{},
 		queries:        dbQueries,
 		platform:       os.Getenv("PLATFORM"),
+		jwtSecret:      os.Getenv("JWT_SECRET"),
 	}
 	cfg.fileserverHits.Store(0)
 	mux := http.NewServeMux()
@@ -302,6 +410,7 @@ func main() {
 	)
 
 	mux.Handle("GET /admin/metrics", middleWareLog(http.HandlerFunc(cfg.handlerMetrics)))
+
 	mux.Handle("POST /admin/reset", middleWareLog(http.HandlerFunc(cfg.handlerMetricsReset)))
 
 	mux.Handle("GET /api/healthz", middleWareLog(
@@ -316,9 +425,13 @@ func main() {
 	)
 
 	mux.Handle("GET /api/chirps", middleWareLog(http.HandlerFunc(cfg.handlerGetChirps)))
-	mux.Handle("GET /api/chirps/{chirpID}", middleWareLog(http.HandlerFunc(cfg.handlerGetChirp)))
 	mux.Handle("POST /api/chirps", middleWareLog(http.HandlerFunc(cfg.handlerCreateChirp)))
+
+	mux.Handle("GET /api/chirps/{chirpID}", middleWareLog(http.HandlerFunc(cfg.handlerGetChirp)))
+
 	mux.Handle("POST /api/users", middleWareLog(http.HandlerFunc(cfg.handlerCreateUser)))
+
+	mux.Handle("POST /api/login", middleWareLog(http.HandlerFunc(cfg.handlerLogin)))
 
 	server := &http.Server{
 		Addr:           "localhost:8080",
