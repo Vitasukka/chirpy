@@ -37,7 +37,6 @@ func writeErrorResponse(w http.ResponseWriter, r *http.Request, errorMsg string,
 	}
 	w.WriteHeader(statusCode)
 	w.Write(respBody)
-	return
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -49,38 +48,25 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 }
 
 func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
 
 	decoder := json.NewDecoder(r.Body)
 	reqBody := &userRequest{}
-	var statusCode int
-	var respBody []byte
 
 	err := decoder.Decode(reqBody)
 	if err != nil {
 		log.Println(err)
 
-		statusCode = 400
-		respBody, err = json.Marshal(struct {
-			Error string `json:"error"`
-		}{Error: "invalid input"})
-
-		if err != nil {
-			log.Println(err)
-		}
+		writeErrorResponse(w, r, "invalid input", 400)
+		return
 	}
 
 	_, err = cfg.queries.GetUser(r.Context(), reqBody.Email)
 	if err == nil {
 		log.Println(err)
 
-		statusCode = 400
-		respBody, err = json.Marshal(struct {
-			Error string `json:"error"`
-		}{Error: "user already exists"})
-
-		if err != nil {
-			log.Println(err)
-		}
+		writeErrorResponse(w, r, "user already exists", 400)
+		return
 	}
 
 	createUserParams := database.CreateUserParams{
@@ -94,26 +80,24 @@ func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		log.Println(err)
 
-		statusCode = 400
-		respBody, err = json.Marshal(struct {
-			Error string `json:"error"`
-		}{Error: "error creating user"})
-
-		if err != nil {
-			log.Println(err)
-		}
-	} else {
-		statusCode = 201
-		respBody, err = json.Marshal(userResponse{
-			Id:        user.ID,
-			CreatedAt: user.CreatedAt,
-			UpdatedAt: user.UpdatedAt,
-			Email:     user.Email,
-		})
+		writeErrorResponse(w, r, "error creating user", 500)
+		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(statusCode)
+	respBody, err := json.Marshal(userResponse{
+		Id:        user.ID,
+		CreatedAt: user.CreatedAt,
+		UpdatedAt: user.UpdatedAt,
+		Email:     user.Email,
+	})
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "error creating response", 500)
+		return
+	}
+
+	w.WriteHeader(201)
 	_, err = w.Write(respBody)
 	if err != nil {
 		log.Println(err)
@@ -137,9 +121,9 @@ func (cfg *apiConfig) handlerMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (cfg *apiConfig) handlerMetricsReset(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	if cfg.platform != "dev" {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(403)
+		writeErrorResponse(w, r, "unathorized", 403)
 		return
 	}
 
@@ -147,8 +131,11 @@ func (cfg *apiConfig) handlerMetricsReset(w http.ResponseWriter, r *http.Request
 	_, err := cfg.queries.DeleteUsers(r.Context())
 	if err != nil {
 		log.Println(err)
+
+		writeErrorResponse(w, r, "error deleting users", 500)
+		return
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+
 	w.WriteHeader(200)
 	_, err = w.Write([]byte(""))
 	if err != nil {
@@ -157,27 +144,20 @@ func (cfg *apiConfig) handlerMetricsReset(w http.ResponseWriter, r *http.Request
 }
 
 func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
 
 	decoder := json.NewDecoder(r.Body)
 	data := &chirpRequest{}
 	err := decoder.Decode(data)
 	if err != nil {
 		log.Println(err)
+		writeErrorResponse(w, r, "invalid input", 400)
 		return
 	}
 
-	var statusCode int
-	var respBody []byte
 	if data.Body == "" || len(data.Body) > 140 {
-
-		statusCode = 400
-		respBody, err = json.Marshal(struct {
-			Error string `json:"error"`
-		}{Error: "Chirp is too long"})
-		if err != nil {
-			log.Println(err)
-		}
-
+		writeErrorResponse(w, r, "invalid chirp size", 400)
+		return
 	}
 
 	createChirpParams := database.CreateChirpParams{
@@ -192,30 +172,24 @@ func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		log.Println(err)
 
-		statusCode = 400
-		respBody, err = json.Marshal(struct {
-			Error string `json:"error"`
-		}{Error: "error creating chirp"})
-
-		if err != nil {
-			log.Println(err)
-		}
-	} else {
-		statusCode = 201
-		respBody, err = json.Marshal(chirpResponse{
-			Id:        chirp.ID,
-			CreatedAt: chirp.CreatedAt,
-			UpdatedAt: chirp.UpdatedAt,
-			Body:      chirp.Body,
-			UserId:    chirp.UserID,
-		})
-		if err != nil {
-			log.Println(err)
-		}
+		writeErrorResponse(w, r, "error creating chirp", 500)
+		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(statusCode)
+	respBody, err := json.Marshal(chirpResponse{
+		Id:        chirp.ID,
+		CreatedAt: chirp.CreatedAt,
+		UpdatedAt: chirp.UpdatedAt,
+		Body:      chirp.Body,
+		UserId:    chirp.UserID,
+	})
+	if err != nil {
+		log.Println(err)
+		writeErrorResponse(w, r, "error creating response", 500)
+		return
+	}
+
+	w.WriteHeader(201)
 	_, err = w.Write(respBody)
 	if err != nil {
 		log.Println(err)
@@ -223,10 +197,13 @@ func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, r *http.Request)
 }
 
 func (cfg *apiConfig) handlerGetChirps(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
 
 	chirps, err := cfg.queries.GetChirps(r.Context())
 	if err != nil {
 		log.Println(err)
+		writeErrorResponse(w, r, "couldnt fetch chrips from db", 500)
+		return
 	}
 
 	resp := make([]chirpResponse, 0)
@@ -241,16 +218,20 @@ func (cfg *apiConfig) handlerGetChirps(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respBody, err := json.Marshal(resp)
+	if err != nil {
+		log.Println(err)
 
-	w.Header().Set("Content-Type", "application/json")
+		writeErrorResponse(w, r, "error creating response", 500)
+		return
+	}
+
 	w.WriteHeader(200)
 	w.Write(respBody)
 }
 
 func (cfg *apiConfig) handlerGetChirp(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	var respBody []byte
-	chirpId := r.PathValue("userID")
+	chirpId := r.PathValue("chirpID")
 
 	if chirpId == "" {
 		writeErrorResponse(w, r, "no chrip id provided", 400)
@@ -269,7 +250,7 @@ func (cfg *apiConfig) handlerGetChirp(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Println(err)
 
-		writeErrorResponse(w, r, "no valid chrip id provided", 400)
+		writeErrorResponse(w, r, "chirp not found", 404)
 		return
 	}
 
@@ -280,7 +261,7 @@ func (cfg *apiConfig) handlerGetChirp(w http.ResponseWriter, r *http.Request) {
 		Body:      chirp.Body,
 		UserId:    chirp.UserID,
 	}
-	respBody, err = json.Marshal(resp)
+	respBody, err := json.Marshal(resp)
 	if err != nil {
 		log.Println(err)
 		writeErrorResponse(w, r, "couldnt create valid response", 500)
