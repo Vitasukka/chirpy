@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	_ "github.com/lib/pq"
 	"github.com/vitasukka/chirpy/internal/database"
@@ -18,7 +19,15 @@ import (
 
 type apiConfig struct {
 	fileserverHits atomic.Int32
-	queries *database.Queries
+	queries        *database.Queries
+	platform       string
+}
+
+func middleWareLog(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("%s %s", r.Method, r.URL.Path)
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -27,6 +36,87 @@ func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	},
 	)
+}
+
+func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, r *http.Request) {
+	type paramsReq struct {
+		Email string `json:"email"`
+	}
+	type paramsResp struct {
+		Id        uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Email     string    `json:"email"`
+	}
+
+	decoder := json.NewDecoder(r.Body)
+	reqBody := &paramsReq{}
+	var statusCode int
+	var respBody []byte
+
+	err := decoder.Decode(reqBody)
+	if err != nil {
+		log.Println(err)
+
+		statusCode = 400
+		respBody, err = json.Marshal(struct {
+			Error string `json:"error"`
+		}{Error: "invalid input"})
+
+		if err != nil {
+			log.Println(err)
+		}
+	}
+
+	_, err = cfg.queries.GetUser(r.Context(), reqBody.Email)
+	if err == nil {
+		log.Println(err)
+
+		statusCode = 400
+		respBody, err = json.Marshal(struct {
+			Error string `json:"error"`
+		}{Error: "user already exists"})
+
+		if err != nil {
+			log.Println(err)
+		}
+	}
+
+	createUserParams := database.CreateUserParams{
+		ID:        uuid.New(),
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+		Email:     reqBody.Email,
+	}
+
+	user, err := cfg.queries.CreateUser(r.Context(), createUserParams)
+	if err != nil {
+		log.Println(err)
+
+		statusCode = 400
+		respBody, err = json.Marshal(struct {
+			Error string `json:"error"`
+		}{Error: "error creating user"})
+
+		if err != nil {
+			log.Println(err)
+		}
+	} else {
+		statusCode = 201
+		respBody, err = json.Marshal(paramsResp{
+			Id:        user.ID,
+			CreatedAt: user.CreatedAt,
+			UpdatedAt: user.UpdatedAt,
+			Email:     user.Email,
+		})
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(statusCode)
+	_, err = w.Write(respBody)
+	if err != nil {
+		log.Println(err)
+	}
 }
 
 func (cfg *apiConfig) handlerMetrics(w http.ResponseWriter, r *http.Request) {
@@ -46,21 +136,36 @@ func (cfg *apiConfig) handlerMetrics(w http.ResponseWriter, r *http.Request) {
 }
 
 func (cfg *apiConfig) handlerMetricsReset(w http.ResponseWriter, r *http.Request) {
+	if cfg.platform != "dev" {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(403)
+		return
+	}
+
 	cfg.fileserverHits.Store(0)
+	_, err := cfg.queries.DeleteUsers(r.Context())
+	if err != nil {
+		log.Println(err)
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(200)
-	_, err := w.Write([]byte(""))
+	_, err = w.Write([]byte(""))
 	if err != nil {
 		log.Println(err)
 	}
 }
 
-func handlerValidateChirp(w http.ResponseWriter, r *http.Request) {
+func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, r *http.Request) {
 	type params struct {
-		Body string `json:"body"`
+		Body   string    `json:"body"`
+		UserId uuid.UUID `json:"user_id"`
 	}
 	type respParams struct {
-		CleanedBody string `json:"cleaned_body"`
+		Id        uuid.UUID `json:"id"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+		Body      string    `json:"body"`
+		UserId    uuid.UUID `json:"user_id"`
 	}
 
 	decoder := json.NewDecoder(r.Body)
@@ -83,9 +188,37 @@ func handlerValidateChirp(w http.ResponseWriter, r *http.Request) {
 			log.Println(err)
 		}
 
+	}
+
+	createChirpParams := database.CreateChirpParams{
+		ID:        uuid.New(),
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+		Body:      removeProfane(data.Body),
+		UserID:    data.UserId,
+	}
+
+	chirp, err := cfg.queries.CreateChirp(r.Context(), createChirpParams)
+	if err != nil {
+		log.Println(err)
+
+		statusCode = 400
+		respBody, err = json.Marshal(struct {
+			Error string `json:"error"`
+		}{Error: "error creating chirp"})
+
+		if err != nil {
+			log.Println(err)
+		}
 	} else {
-		statusCode = 200
-		respBody, err = json.Marshal(respParams{CleanedBody: removeProfane(data.Body)})
+		statusCode = 201
+		respBody, err = json.Marshal(respParams{
+			Id:        chirp.ID,
+			CreatedAt: chirp.CreatedAt,
+			UpdatedAt: chirp.UpdatedAt,
+			Body:      chirp.Body,
+			UserId:    chirp.UserID,
+		})
 		if err != nil {
 			log.Println(err)
 		}
@@ -112,7 +245,11 @@ func main() {
 	}
 
 	dbQueries := database.New(db)
-	cfg := &apiConfig{fileserverHits: atomic.Int32{}, queries: dbQueries}
+	cfg := &apiConfig{
+		fileserverHits: atomic.Int32{},
+		queries:        dbQueries,
+		platform:       os.Getenv("PLATFORM"),
+	}
 	cfg.fileserverHits.Store(0)
 	mux := http.NewServeMux()
 
@@ -138,7 +275,8 @@ func main() {
 		})),
 	)
 
-	mux.Handle("POST /api/validate_chirp", middleWareLog(http.HandlerFunc(handlerValidateChirp)))
+	mux.Handle("POST /api/chirps", middleWareLog(http.HandlerFunc(cfg.handlerCreateChirp)))
+	mux.Handle("POST /api/users", middleWareLog(http.HandlerFunc(cfg.handlerCreateUser)))
 
 	server := &http.Server{
 		Addr:           "localhost:8080",
@@ -151,13 +289,6 @@ func main() {
 	if err != nil {
 		fmt.Println(err)
 	}
-}
-
-func middleWareLog(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.Printf("%s %s", r.Method, r.URL.Path)
-		next.ServeHTTP(w, r)
-	})
 }
 
 func removeProfane(text string) string {

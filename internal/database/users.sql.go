@@ -41,3 +41,38 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 	)
 	return i, err
 }
+
+const deleteUsers = `-- name: DeleteUsers :one
+DELETE FROM users
+WHERE 1=1
+RETURNING id, created_at, updated_at, email
+`
+
+func (q *Queries) DeleteUsers(ctx context.Context) (User, error) {
+	row := q.db.QueryRowContext(ctx, deleteUsers)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Email,
+	)
+	return i, err
+}
+
+const getUser = `-- name: GetUser :one
+SELECT id, created_at, updated_at, email FROM users
+WHERE email=$1
+`
+
+func (q *Queries) GetUser(ctx context.Context, email string) (User, error) {
+	row := q.db.QueryRowContext(ctx, getUser, email)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Email,
+	)
+	return i, err
+}
