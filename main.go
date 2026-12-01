@@ -30,6 +30,16 @@ func middleWareLog(next http.Handler) http.Handler {
 	})
 }
 
+func writeErrorResponse(w http.ResponseWriter, r *http.Request, errorMsg string, statusCode int) {
+	respBody, err := json.Marshal(errorResponse{Error: errorMsg})
+	if err != nil {
+		log.Println(err)
+	}
+	w.WriteHeader(statusCode)
+	w.Write(respBody)
+	return
+}
+
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cfg.fileserverHits.Add(1)
@@ -238,7 +248,47 @@ func (cfg *apiConfig) handlerGetChirps(w http.ResponseWriter, r *http.Request) {
 }
 
 func (cfg *apiConfig) handlerGetChirp(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	var respBody []byte
+	chirpId := r.PathValue("userID")
 
+	if chirpId == "" {
+		writeErrorResponse(w, r, "no chrip id provided", 400)
+		return
+	}
+
+	id, err := uuid.Parse(chirpId)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "no valid chrip id provided", 400)
+		return
+	}
+
+	chirp, err := cfg.queries.GetChirpById(r.Context(), id)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "no valid chrip id provided", 400)
+		return
+	}
+
+	resp := chirpResponse{
+		Id:        chirp.ID,
+		CreatedAt: chirp.CreatedAt,
+		UpdatedAt: chirp.UpdatedAt,
+		Body:      chirp.Body,
+		UserId:    chirp.UserID,
+	}
+	respBody, err = json.Marshal(resp)
+	if err != nil {
+		log.Println(err)
+		writeErrorResponse(w, r, "couldnt create valid response", 500)
+		return
+	}
+
+	w.WriteHeader(200)
+	w.Write(respBody)
 }
 
 func main() {

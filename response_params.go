@@ -20,3 +20,7 @@ type userResponse struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	Email     string    `json:"email"`
 }
+
+type errorResponse struct {
+	Error string `json:"error"`
+}
