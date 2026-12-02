@@ -11,3 +11,15 @@ WHERE email=$1;
 DELETE FROM users
 WHERE 1=1
 RETURNING *;
+
+-- name: UpdateUserCredentials :one
+UPDATE users
+SET email=$2, hashed_password=$3, updated_at=$4
+WHERE id=$1
+RETURNING *;
+
+-- name: UpdateChirpyRedStatus :one
+UPDATE users
+SET is_chirpy_red=$2, updated_at=$3
+WHERE id=$1
+RETURNING *;

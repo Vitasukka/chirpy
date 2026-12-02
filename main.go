@@ -96,8 +96,8 @@ func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, r *http.Request) 
 
 	createUserParams := database.CreateUserParams{
 		ID:             uuid.New(),
-		CreatedAt:      time.Now(),
-		UpdatedAt:      time.Now(),
+		CreatedAt:      time.Now().UTC(),
+		UpdatedAt:      time.Now().UTC(),
 		Email:          reqBody.Email,
 		HashedPassword: sql.NullString{String: hashed_passwd, Valid: true},
 	}
@@ -110,11 +110,12 @@ func (cfg *apiConfig) handlerCreateUser(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	respBody, err := json.Marshal(userResponse{
-		Id:        user.ID,
-		CreatedAt: user.CreatedAt,
-		UpdatedAt: user.UpdatedAt,
-		Email:     user.Email,
+	respBody, err := json.Marshal(userLoginResponse{
+		Id:          user.ID,
+		CreatedAt:   user.CreatedAt,
+		UpdatedAt:   user.UpdatedAt,
+		Email:       user.Email,
+		IsChirpyRed: user.IsChirpyRed.Bool,
 	})
 	if err != nil {
 		log.Println(err)
@@ -204,8 +205,8 @@ func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, r *http.Request)
 
 	createChirpParams := database.CreateChirpParams{
 		ID:        uuid.New(),
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
 		Body:      removeProfane(data.Body),
 		UserID:    userId,
 	}
@@ -314,6 +315,64 @@ func (cfg *apiConfig) handlerGetChirp(w http.ResponseWriter, r *http.Request) {
 	w.Write(respBody)
 }
 
+func (cfg *apiConfig) handlerDeleteChirp(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	chirpIdString := r.PathValue("chirpID")
+	if chirpIdString == "" {
+		writeErrorResponse(w, r, "no chirp id provided", 400)
+		return
+	}
+
+	chirpId, err := uuid.Parse(chirpIdString)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "not a valid uuid", 400)
+		return
+	}
+
+	accessToken, err := getBearerToken(r.Header)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "no access token provided", 401)
+		return
+	}
+
+	userId, err := auth.ValidateJWT(accessToken, cfg.jwtSecret)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "invalid access token", 403)
+		return
+	}
+
+	chirp, err := cfg.queries.GetChirpById(r.Context(), chirpId)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "chirp not found", 404)
+		return
+	}
+
+	if chirp.UserID.String() != userId.String() {
+		writeErrorResponse(w, r, "unauthorized", 403)
+		return
+	}
+
+	_, err = cfg.queries.DeleteChirp(r.Context(), chirpId)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "error deleting chirp", 500)
+		return
+	}
+
+	w.Header().Del("Conten-Type")
+	w.WriteHeader(204)
+	w.Write(nil)
+}
+
 func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
@@ -355,7 +414,7 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	refreshToken := auth.MakeRefreshToken()
-	now := time.Now()
+	now := time.Now().UTC()
 	createRefreshTokenParams := database.CreateRefreshTokenParams{
 		Token:     refreshToken,
 		CreatedAt: now,
@@ -370,11 +429,12 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respBody, err := json.Marshal(userResponse{
+	respBody, err := json.Marshal(userLoginResponse{
 		Id:           user.ID,
 		CreatedAt:    user.CreatedAt,
 		UpdatedAt:    user.UpdatedAt,
 		Email:        user.Email,
+		IsChirpyRed:  user.IsChirpyRed.Bool,
 		Token:        token,
 		RefreshToken: refreshToken,
 	})
@@ -468,6 +528,117 @@ func (cfg *apiConfig) handlerRevoke(w http.ResponseWriter, r *http.Request) {
 	w.Write(nil)
 }
 
+func (cfg *apiConfig) handlerUpdateUser(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Conten-Type", "application/json")
+
+	accessToken, err := getBearerToken(r.Header)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "no access token provided", 401)
+		return
+	}
+
+	userId, err := auth.ValidateJWT(accessToken, cfg.jwtSecret)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "not a valid access token", 401)
+		return
+	}
+
+	reqParams := &userRequest{}
+	decoder := json.NewDecoder(r.Body)
+	err = decoder.Decode(reqParams)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "invalid request body", 400)
+		return
+	}
+
+	hashed_passwd, err := auth.HashPassword(reqParams.Password)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "internal server error", 500)
+		return
+	}
+
+	user, err := cfg.queries.UpdateUserCredentials(r.Context(), database.UpdateUserCredentialsParams{
+		ID:             userId,
+		Email:          reqParams.Email,
+		HashedPassword: sql.NullString{String: hashed_passwd, Valid: true},
+		UpdatedAt:      time.Now().UTC(),
+	})
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "couldnt update user credentials", 500)
+		return
+	}
+
+	respBody, err := json.Marshal(userCredentialsChangedResponse{
+		Id:          user.ID,
+		CreatedAt:   user.CreatedAt,
+		UpdatedAt:   user.UpdatedAt,
+		Email:       user.Email,
+		IsChirpyRed: user.IsChirpyRed.Bool,
+	})
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "couldnt create response body", 500)
+		return
+	}
+
+	w.WriteHeader(200)
+	w.Write(respBody)
+}
+
+func (cfg *apiConfig) handlerPolkaWebhook(w http.ResponseWriter, r *http.Request) {
+	reqBody := &polkaWebhookRequest{}
+	decoder := json.NewDecoder(r.Body)
+	err := decoder.Decode(reqBody)
+	if err != nil {
+		log.Println(err)
+
+		w.WriteHeader(400)
+		w.Write(nil)
+		return
+	}
+
+	if reqBody.Event != "user.upgraded" {
+		w.WriteHeader(204)
+		w.Write(nil)
+		return
+	}
+
+	userId, err := uuid.Parse(reqBody.Data.UserId)
+	if err != nil {
+		log.Println(err)
+		w.WriteHeader(400)
+		w.Write(nil)
+		return
+	}
+
+	_, err = cfg.queries.UpdateChirpyRedStatus(r.Context(), database.UpdateChirpyRedStatusParams{
+		ID:          userId,
+		IsChirpyRed: sql.NullBool{Bool: true, Valid: true},
+		UpdatedAt:   time.Now().UTC(),
+	})
+	if err != nil {
+		log.Println(err)
+
+		w.WriteHeader(404)
+		w.Write(nil)
+		return
+	}
+
+	w.WriteHeader(204)
+	w.Write(nil)
+}
+
 func main() {
 	err := godotenv.Load()
 	if err != nil {
@@ -517,14 +688,18 @@ func main() {
 	mux.Handle("POST /api/chirps", middleWareLog(http.HandlerFunc(cfg.handlerCreateChirp)))
 
 	mux.Handle("GET /api/chirps/{chirpID}", middleWareLog(http.HandlerFunc(cfg.handlerGetChirp)))
+	mux.Handle("DELETE /api/chirps/{chirpID}", middleWareLog(http.HandlerFunc(cfg.handlerDeleteChirp)))
 
 	mux.Handle("POST /api/users", middleWareLog(http.HandlerFunc(cfg.handlerCreateUser)))
+	mux.Handle("PUT /api/users", middleWareLog(http.HandlerFunc(cfg.handlerUpdateUser)))
 
 	mux.Handle("POST /api/login", middleWareLog(http.HandlerFunc(cfg.handlerLogin)))
 
 	mux.Handle("POST /api/refresh", middleWareLog(http.HandlerFunc(cfg.handlerRefresh)))
 
 	mux.Handle("POST /api/revoke", middleWareLog(http.HandlerFunc(cfg.handlerRevoke)))
+
+	mux.Handle("POST /api/polka/webhooks", middleWareLog(http.HandlerFunc(cfg.handlerPolkaWebhook)))
 
 	server := &http.Server{
 		Addr:           "localhost:8080",
