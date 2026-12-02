@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -349,24 +348,35 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var dur time.Duration
-	if reqBody.ExpiresInSeconds <= 0 || reqBody.ExpiresInSeconds > 3600 {
-		dur, _ = time.ParseDuration("1h")
-	} else {
-		dur, _ = time.ParseDuration(strconv.Itoa(reqBody.ExpiresInSeconds) + "s")
-	}
-	token, err := auth.MakeJWT(user.ID, cfg.jwtSecret, dur)
+	token, err := auth.MakeJWT(user.ID, cfg.jwtSecret, time.Hour)
 	if err != nil {
 		writeErrorResponse(w, r, "error creating jwt", 500)
 		return
 	}
 
+	refreshToken := auth.MakeRefreshToken()
+	now := time.Now()
+	createRefreshTokenParams := database.CreateRefreshTokenParams{
+		Token:     refreshToken,
+		CreatedAt: now,
+		UpdatedAt: now,
+		UserID:    user.ID,
+		ExpiresAt: now.Add(60 * 24 * time.Hour),
+	}
+
+	_, err = cfg.queries.CreateRefreshToken(r.Context(), createRefreshTokenParams)
+	if err != nil {
+		writeErrorResponse(w, r, "error creating refresh token", 500)
+		return
+	}
+
 	respBody, err := json.Marshal(userResponse{
-		Id:        user.ID,
-		CreatedAt: user.CreatedAt,
-		UpdatedAt: user.UpdatedAt,
-		Email:     user.Email,
-		Token:     token,
+		Id:           user.ID,
+		CreatedAt:    user.CreatedAt,
+		UpdatedAt:    user.UpdatedAt,
+		Email:        user.Email,
+		Token:        token,
+		RefreshToken: refreshToken,
 	})
 	if err != nil {
 		log.Println(err)
@@ -377,6 +387,85 @@ func (cfg *apiConfig) handlerLogin(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(200)
 	w.Write(respBody)
+}
+
+func (cfg *apiConfig) handlerRefresh(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	refreshTokenString, err := getBearerToken(r.Header)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, err.Error(), 400)
+		return
+	}
+
+	refreshToken, err := cfg.queries.GetRefreshToken(r.Context(), refreshTokenString)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "refresh token doesnt exits", 401)
+		return
+	}
+
+	if refreshToken.ExpiresAt.Before(time.Now().UTC()) || refreshToken.RevokedAt.Valid {
+		writeErrorResponse(w, r, auth.TokenExpiredErr, 401)
+		return
+	}
+
+	user, err := cfg.queries.GetUserByRefreshToken(r.Context(), refreshTokenString)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "error retrieving user", 500)
+		return
+	}
+
+	token, err := auth.MakeJWT(user.ID, cfg.jwtSecret, time.Hour)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "error creating new access token", 500)
+		return
+	}
+
+	respBody, err := json.Marshal(refreshAccessTokenResponse{Token: token})
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "error creating response body", 500)
+		return
+	}
+
+	w.WriteHeader(200)
+	w.Write(respBody)
+}
+
+func (cfg *apiConfig) handlerRevoke(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	refreshTokenString, err := getBearerToken(r.Header)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "no refresh token provided", 400)
+		return
+	}
+
+	revokeRefreshTokenParams := database.RevokeRefreshTokenParams{
+		Token:     refreshTokenString,
+		RevokedAt: sql.NullTime{Time: time.Now().UTC(), Valid: true},
+	}
+	_, err = cfg.queries.RevokeRefreshToken(r.Context(), revokeRefreshTokenParams)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "token doesnt exist", 404)
+		return
+	}
+
+	w.WriteHeader(204)
+	w.Write(nil)
 }
 
 func main() {
@@ -432,6 +521,10 @@ func main() {
 	mux.Handle("POST /api/users", middleWareLog(http.HandlerFunc(cfg.handlerCreateUser)))
 
 	mux.Handle("POST /api/login", middleWareLog(http.HandlerFunc(cfg.handlerLogin)))
+
+	mux.Handle("POST /api/refresh", middleWareLog(http.HandlerFunc(cfg.handlerRefresh)))
+
+	mux.Handle("POST /api/revoke", middleWareLog(http.HandlerFunc(cfg.handlerRevoke)))
 
 	server := &http.Server{
 		Addr:           "localhost:8080",

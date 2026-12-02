@@ -1,12 +1,19 @@
 package auth
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"time"
 
 	"github.com/alexedwards/argon2id"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+)
+
+const (
+	TokenExpiredErr    string = "token expired"
+	InvalidPasswordErr string = "invalid password"
 )
 
 func HashPassword(password string) (string, error) {
@@ -57,4 +64,10 @@ func ValidateJWT(tokenString, tokenSecret string) (uuid.UUID, error) {
 	}
 
 	return uuid.Parse(subj)
+}
+
+func MakeRefreshToken() string {
+	r := make([]byte, 32)
+	rand.Read(r)
+	return hex.EncodeToString(r)
 }
