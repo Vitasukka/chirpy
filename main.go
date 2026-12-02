@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -23,6 +24,7 @@ type apiConfig struct {
 	queries        *database.Queries
 	platform       string
 	jwtSecret      string
+	polkaApiKey    string
 }
 
 func middleWareLog(next http.Handler) http.Handler {
@@ -49,6 +51,16 @@ func getBearerToken(headers http.Header) (string, error) {
 
 	token := strings.ReplaceAll(authHeader, "Bearer ", "")
 	return token, nil
+}
+
+func getAPIKey(headers http.Header) (string, error) {
+	key := headers.Get("Authorization")
+	if key == "" || !strings.Contains(key, "ApiKey ") {
+		return "", fmt.Errorf("no api key provided")
+	}
+
+	key = strings.ReplaceAll(key, "ApiKey ", "")
+	return key, nil
 }
 
 func (cfg *apiConfig) middlewareMetricsInc(next http.Handler) http.Handler {
@@ -242,11 +254,33 @@ func (cfg *apiConfig) handlerCreateChirp(w http.ResponseWriter, r *http.Request)
 func (cfg *apiConfig) handlerGetChirps(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
-	chirps, err := cfg.queries.GetChirps(r.Context())
+	authorIdString := r.URL.Query().Get("author_id")
+	var chirps []database.Chirp
+	var err error
+
+	if authorIdString == "" {
+		chirps, err = cfg.queries.GetChirps(r.Context())
+	} else {
+		authorId, err := uuid.Parse(authorIdString)
+		if err != nil {
+			log.Println(err)
+
+			writeErrorResponse(w, r, "invalid author id", 400)
+			return
+		}
+		chirps, err = cfg.queries.GetChirpsByAuthor(r.Context(), authorId)
+	}
 	if err != nil {
 		log.Println(err)
 		writeErrorResponse(w, r, "couldnt fetch chrips from db", 500)
 		return
+	}
+
+	sorting := r.URL.Query().Get("sort")
+	if sorting == "desc" {
+		sort.Slice(chirps, func(i, j int) bool {
+			return chirps[i].CreatedAt.After(chirps[j].CreatedAt)
+		})
 	}
 
 	resp := make([]chirpResponse, 0)
@@ -597,9 +631,22 @@ func (cfg *apiConfig) handlerUpdateUser(w http.ResponseWriter, r *http.Request) 
 }
 
 func (cfg *apiConfig) handlerPolkaWebhook(w http.ResponseWriter, r *http.Request) {
+	apiKey, err := getAPIKey(r.Header)
+	if err != nil {
+		log.Println(err)
+
+		writeErrorResponse(w, r, "no api key provided", 401)
+		return
+	}
+
+	if apiKey != cfg.polkaApiKey {
+		writeErrorResponse(w, r, "invalid api key", 401)
+		return
+	}
+
 	reqBody := &polkaWebhookRequest{}
 	decoder := json.NewDecoder(r.Body)
-	err := decoder.Decode(reqBody)
+	err = decoder.Decode(reqBody)
 	if err != nil {
 		log.Println(err)
 
@@ -657,6 +704,7 @@ func main() {
 		queries:        dbQueries,
 		platform:       os.Getenv("PLATFORM"),
 		jwtSecret:      os.Getenv("JWT_SECRET"),
+		polkaApiKey:    os.Getenv("POLKA_KEY"),
 	}
 	cfg.fileserverHits.Store(0)
 	mux := http.NewServeMux()
